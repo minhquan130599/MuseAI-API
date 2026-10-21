@@ -18,6 +18,22 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def describe_login_error(exc: BaseException) -> str:
+    """User-facing reason for a failed OTP send (the raw error stays in the server log)."""
+    text = str(exc)
+    if "redirect cycle did not complete" in text and "instagram.com/accounts/login" in text:
+        return ("Meta/Instagram đang tạm chặn bước đăng nhập từ IP này (bị chuyển sang trang "
+                "đăng nhập Instagram), thường do thử đăng nhập nhiều lần. Đợi 30–60 phút rồi bấm "
+                "\"Gửi lại OTP\", hoặc bấm \"+ Proxy\" gắn proxy khác cho tài khoản rồi gửi lại.")
+    if "redirect cycle did not complete" in text or "without the datr cookie" in text:
+        return "Không khởi tạo được phiên đăng nhập Muse (luồng chuyển hướng của Meta bị gián đoạn). Thử lại sau ít phút hoặc dùng proxy."
+    if "send OTP failed" in text:
+        return "Muse từ chối gửi OTP: " + text.split("send OTP failed:", 1)[-1].strip()[:200]
+    if "native auth restart failed" in text:
+        return "Muse không mở được phiên đăng nhập mới. Thử lại sau ít phút."
+    return "Không gửi được OTP: " + text[:200]
+
+
 @dataclass
 class AccountRecord:
     id: str
@@ -146,9 +162,9 @@ class AccountPool:
             record.status = "pending_otp"
             self._persist()
             return record.public()
-        except Exception:
+        except Exception as exc:
             record.status = "error"
-            record.last_error = "Không gửi được OTP. Kiểm tra trạng thái / thử lại."
+            record.last_error = describe_login_error(exc)
             self._persist()
             self._pending_auth.pop(record.id, None)
             await auth.close()

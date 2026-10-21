@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
 import shutil
 import uuid
@@ -19,7 +20,7 @@ from fastapi.responses import FileResponse
 from .chat_media import ChatMediaManager, media_references
 from .chat_store import ChatStore, parse_muse_history
 from .chat_uploads import stage_chat_files
-from .account_pool import AccountPool
+from .account_pool import AccountPool, describe_login_error
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -30,6 +31,8 @@ from ..text import terminal_video_task_ids
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PACKAGE_DIR / "static"
+log = logging.getLogger("muse_ai.web")
+
 WEB_STATE_DIR = Path(os.environ.get("MUSE_WEB_STATE_DIR", ".muse-web"))
 MUSE_STATE_DIR = Path(os.environ.get("MUSE_STATE_DIR", ".muse-state"))
 MAX_CONCURRENT_JOBS = max(1, int(os.environ.get("MUSE_WEB_CONCURRENCY", "20")))
@@ -584,7 +587,8 @@ async def add_account(body: LoginStartRequest) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="Không gửi được OTP Muse") from exc
+        log.warning("Muse OTP send failed: %s", exc)
+        raise HTTPException(status_code=502, detail=describe_login_error(exc)) from exc
 
 
 @app.post("/api/accounts/{account_id}/otp")
@@ -609,7 +613,8 @@ async def resend_account_otp(account_id: str) -> dict[str, Any]:
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="Không gửi được OTP Muse") from exc
+        log.warning("Muse OTP send failed: %s", exc)
+        raise HTTPException(status_code=502, detail=describe_login_error(exc)) from exc
 
 
 @app.post("/api/accounts/{account_id}/verify")
