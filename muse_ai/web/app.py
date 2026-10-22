@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 
 from .chat_media import ChatMediaManager, media_references
 from .chat_store import ChatStore, parse_muse_history
@@ -553,6 +553,35 @@ app = FastAPI(
     description="Local web UI and REST API for MuseAI-API.",
     lifespan=lifespan,
 )
+
+# The web UI has no login: it is meant for this machine only. Requests whose Host is not a
+# loopback name are refused (blocks access through an accidental tunnel and DNS rebinding),
+# and state-changing requests sent by another website's page are refused (CSRF).
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"} | {
+    h.strip().lower() for h in os.environ.get("MUSE_WEB_ALLOWED_HOSTS", "").split(",") if h.strip()
+}
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _hostname(value: str) -> str:
+    """'127.0.0.1:8788' / '[::1]:8788' / 'http://localhost:8788' -> bare host name."""
+    host = value.split("://", 1)[-1].split("/", 1)[0].strip().lower()
+    if host.startswith("["):
+        return host[1:].split("]", 1)[0]
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    if _hostname(request.headers.get("host", "")) not in LOCAL_HOSTS:
+        return JSONResponse({"detail": "MuseAI-API chỉ dùng được trên máy này (localhost)."}, status_code=403)
+    if request.method not in SAFE_METHODS:
+        origin = request.headers.get("origin")
+        if origin and origin != "null" and _hostname(origin) not in LOCAL_HOSTS:
+            return JSONResponse({"detail": "Yêu cầu từ trang web khác bị chặn."}, status_code=403)
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse({"detail": "Yêu cầu từ trang web khác bị chặn."}, status_code=403)
+    return await call_next(request)
 
 
 @app.get("/api/health")
