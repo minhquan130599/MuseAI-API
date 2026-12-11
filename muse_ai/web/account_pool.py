@@ -34,6 +34,43 @@ def describe_login_error(exc: BaseException) -> str:
     return "Không gửi được OTP: " + text[:200]
 
 
+def describe_otp_error(exc: BaseException) -> str:
+    """User-facing reason for a failed OTP confirmation (the raw error stays in the server log)."""
+    text = str(exc)
+    if "Muse OTP failed" in text:
+        return ("Muse không nhận mã OTP này: mã sai hoặc đã hết hạn. Mỗi lần gửi lại OTP thì mã cũ mất hiệu lực — "
+                "lấy mã MỚI NHẤT trong hộp thư rồi nhập lại; vẫn lỗi thì bấm \"Gửi lại OTP\". "
+                "(" + text.split("Muse OTP failed:", 1)[-1].strip()[:160] + ")")
+    if "save-account failed" in text:
+        return "Mã OTP đúng nhưng Muse không lưu được phiên đăng nhập. Bấm \"Gửi lại OTP\" và thử lại: " + text[-160:]
+    if "session validation failed" in text:
+        detail = text.split("session validation failed:", 1)[-1].strip()
+        try:
+            return describe_check_failure({"detail": detail})
+        except Exception:
+            return "Mã OTP đúng nhưng phiên Muse không hợp lệ sau khi đăng nhập: " + detail[:200]
+    return "Không xác nhận được OTP Muse: " + text[:200]
+
+
+def describe_check_failure(check: dict[str, Any]) -> str:
+    """Why Muse refused a freshly logged-in session, from its /api/auth/check answer."""
+    detail = check.get("detail")
+    try:
+        info = json.loads(detail) if isinstance(detail, str) else (detail or {})
+    except ValueError:
+        info = {}
+    kind = info.get("type") if isinstance(info, dict) else None
+    if kind == "checkpointRequired":
+        url = info.get("checkpoint_url") or "https://auth.meta.com/"
+        return ("Meta yêu cầu tài khoản này qua bước kiểm tra bảo mật (checkpoint) trên web trước khi dùng Muse. "
+                "Mở link sau trong trình duyệt, đăng nhập bằng email này và làm theo hướng dẫn, xong quay lại "
+                "bấm \"Gửi lại OTP\": " + url)
+    if kind == "hatchAdmissionInvalidated":
+        return "Muse đã huỷ phiên đăng nhập của tài khoản này. Bấm \"Gửi lại OTP\" để đăng nhập lại."
+    reason = (info.get("title") or info.get("detail") or kind) if isinstance(info, dict) else None
+    return "Mã OTP đúng nhưng Muse từ chối phiên đăng nhập: " + str(reason or detail or check)[:200]
+
+
 @dataclass
 class AccountRecord:
     id: str
@@ -182,7 +219,11 @@ class AccountPool:
             await auth.save_account()
             status = await auth.auth_check()
             if status.get("ok") is not True:
-                raise RuntimeError("Muse session validation failed")
+                # Keep Muse's own reason (e.g. a Meta security checkpoint) for the user.
+                record.status = "error"
+                record.last_error = describe_check_failure(status)
+                self._persist()
+                raise RuntimeError(f"Muse session validation failed: {status.get('detail') or status}")
             await auth.save_cookies()
             record.status = "ready"
             record.last_verified_at = now()
@@ -207,7 +248,7 @@ class AccountPool:
                 record.last_verified_at = now()
                 record.last_error = None
             else:
-                record.last_error = "Muse session không còn hợp lệ"
+                record.last_error = describe_check_failure(check)
         except Exception:
             record.status = "error"
             record.last_error = "Không xác minh được phiên Muse"

@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from .chat_media import ChatMediaManager, media_references
 from .chat_store import ChatStore, parse_muse_history
 from .chat_uploads import stage_chat_files
-from .account_pool import AccountPool, describe_login_error
+from .account_pool import AccountPool, describe_login_error, describe_otp_error
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -629,7 +629,8 @@ async def confirm_account_otp(
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="Không xác nhận được OTP Muse") from exc
+        log.warning("Muse OTP confirm failed: %s", exc)
+        raise HTTPException(status_code=502, detail=describe_otp_error(exc)) from exc
 
 
 @app.post("/api/accounts/{account_id}/resend")
